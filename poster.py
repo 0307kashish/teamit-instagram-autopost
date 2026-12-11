@@ -461,6 +461,19 @@ def main():
         names = sorted({f["name"] for fs in d.files.values() for f in fs})
         print(f"Drive media folder: {len(d.folders)} folder(s), {len(names)} file(s): "
               f"{', '.join(names[:20])}")
+    if os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch":
+        for idx, row in enumerate(src.rows):  # manual runs: check upcoming rows, post nothing
+            if to_text(row.get("status")) or not to_text(row.get("date")) or idx in due:
+                continue
+            try:
+                when = parse_when(row.get("date"), row.get("time"))
+                if when <= now:
+                    continue
+                kind, urls, caption = check_row(row, base)
+                print(f"upcoming row {src.line(idx)} at {when:%d-%b-%Y %H:%M}: OK, {kind}, "
+                      f"{len(urls)} media file(s), caption {len(caption)} chars")
+            except Exception as e:
+                print(f"upcoming row {src.line(idx)}: PROBLEM: {e}")
     if not due:
         sys.exit(1 if failed else 0)
 
