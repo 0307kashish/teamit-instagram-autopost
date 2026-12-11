@@ -40,7 +40,7 @@ TZ = ZoneInfo(os.environ.get("TIMEZONE") or "Asia/Kolkata")
 API_HOST = os.environ.get("IG_GRAPH_HOST") or "graph.facebook.com"
 API = f"https://{API_HOST}/{os.environ.get('IG_API_VERSION') or 'v27.0'}"
 IG_USER_ID = os.environ.get("IG_USER_ID", "").strip()
-TOKEN = os.environ.get("IG_ACCESS_TOKEN", "").strip()
+TOKEN = os.environ.get("IG_ACCESS_TOKEN", "").strip().lstrip("﻿").strip()
 DRY_RUN = os.environ.get("DRY_RUN", "").lower() in ("1", "true", "yes")
 MAX_LATE_HOURS = float(os.environ.get("MAX_LATE_HOURS") or 24)
 
@@ -89,7 +89,7 @@ class SheetSource:
         import gspread
         from gspread.utils import rowcol_to_a1
         self._a1 = rowcol_to_a1
-        creds = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip()
+        creds = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip().lstrip("﻿")
         if not creds:
             sys.exit("GOOGLE_SERVICE_ACCOUNT_JSON is not set (add it as a GitHub secret)")
         gc = gspread.service_account_from_dict(json.loads(creds))
