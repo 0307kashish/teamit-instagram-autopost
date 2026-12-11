@@ -34,6 +34,7 @@ jobs:
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
           SHEET_ID: ${{ vars.SHEET_ID }}
           IG_USER_ID: ${{ vars.IG_USER_ID }}
+          DRIVE_FOLDER_ID: ${{ vars.DRIVE_FOLDER_ID }}
           MEDIA_BASE_URL: ${{ vars.MEDIA_BASE_URL }}
           TIMEZONE: Asia/Kolkata
         run: python poster.py

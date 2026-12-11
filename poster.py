@@ -12,6 +12,8 @@ Environment:
   GOOGLE_SERVICE_ACCOUNT_JSON  Service-account key (JSON text) that can edit the sheet
   MEDIA_BASE_URL               Public base URL of the media/ folder (optional; defaults to
                                raw.githubusercontent.com for this repo)
+  DRIVE_FOLDER_ID              Google Drive media folder (ID or link); the Media column can then
+                               hold a file name, folder/file, or a subfolder name (= carousel)
   TIMEZONE                     Timezone of the schedule (default Asia/Kolkata = IST)
   MAX_LATE_HOURS               Rows more than this many hours overdue are skipped (default 24)
   IG_API_VERSION               Graph API version (default v23.0)
@@ -179,26 +181,127 @@ def media_base():
 
 
 DRIVE_ID = re.compile(r"drive\.google\.com/(?:file/d/|open\?id=|uc\?(?:.*&)?id=)([\w-]+)")
+DRIVE_FOLDER = re.compile(r"drive\.google\.com/drive/(?:u/\d+/)?folders/([\w-]+)")
+FOLDER_MIME = "application/vnd.google-apps.folder"
+
+
+def drive_url(file_id):
+    return f"https://drive.usercontent.google.com/download?id={file_id}&export=download&confirm=t"
+
+
+class DriveFolder:
+    """Index of the media folder on Google Drive (DRIVE_FOLDER_ID), so the sheet can say
+    just 'photo.jpg', '12-11-2026/photo.jpg', or '12-11-2026' (= every file in that folder)."""
+
+    def __init__(self, root_id):
+        from google.auth.transport.requests import AuthorizedSession
+        from google.oauth2.service_account import Credentials
+        raw = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip().lstrip("﻿")
+        if not raw:
+            raise ValueError("Drive media needs GOOGLE_SERVICE_ACCOUNT_JSON")
+        info = json.loads(raw)
+        creds = Credentials.from_service_account_info(
+            info, scopes=["https://www.googleapis.com/auth/drive.readonly"])
+        self.http = AuthorizedSession(creds)
+        self.email = info.get("client_email")
+        self.files = {}    # "name" and "folder/name" (lower case) -> [file, ...]
+        self.folders = {}  # folder name / path (lower case) -> folder id
+        if root_id:
+            self._walk(root_id, "")
+
+    def children(self, folder_id):
+        out, token = [], None
+        while True:
+            r = self.http.get("https://www.googleapis.com/drive/v3/files", params={
+                "q": f"'{folder_id}' in parents and trashed = false",
+                "fields": "nextPageToken, files(id, name, mimeType)", "pageSize": 1000,
+                "supportsAllDrives": "true", "includeItemsFromAllDrives": "true",
+                "pageToken": token}, timeout=60)
+            if r.status_code >= 400:
+                raise RuntimeError(f"Google Drive error {r.status_code}: {r.text[:200]}")
+            body = r.json()
+            out += body.get("files", [])
+            token = body.get("nextPageToken")
+            if not token:
+                return out
+
+    def _walk(self, folder_id, path):
+        for f in self.children(folder_id):
+            key = f"{path}/{f['name']}" if path else f["name"]
+            if f["mimeType"] == FOLDER_MIME:
+                self.folders.setdefault(f["name"].strip().lower(), f["id"])
+                self.folders[key.strip().lower()] = f["id"]
+                self._walk(f["id"], key)
+            else:
+                for k in {f["name"].strip().lower(), key.strip().lower()}:
+                    self.files.setdefault(k, []).append(f)
+
+    def media_in(self, folder_id):
+        files = sorted((f for f in self.children(folder_id) if f["mimeType"] != FOLDER_MIME),
+                       key=lambda f: f["name"].lower())
+        if not files:
+            raise ValueError("that Drive folder has no files in it "
+                             f"(or it is not shared with {self.email})")
+        return [self.url(f) for f in files]
+
+    def url(self, f):
+        u = drive_url(f["id"])
+        _kind_cache[u] = f["mimeType"].startswith("video/")
+        return u
+
+    def find(self, name):
+        key = name.strip().strip("/").lower()
+        hits = self.files.get(key, [])
+        if len(hits) == 1:
+            return [self.url(hits[0])]
+        if len(hits) > 1:
+            raise ValueError(f"{len(hits)} files are called '{name}' in the Drive folder - "
+                             "write it as foldername/filename")
+        if key in self.folders:
+            return self.media_in(self.folders[key])
+        raise ValueError(f"'{name}' not found in the Drive media folder "
+                         f"(is the folder shared with {self.email}?)")
+
+
+_drive = None
+
+
+def drive_folder():
+    global _drive
+    root = (os.environ.get("DRIVE_FOLDER_ID") or "").strip()
+    if not root:
+        return None
+    if _drive is None:
+        _drive = DriveFolder(DRIVE_FOLDER.search(root).group(1) if "/" in root else root)
+    return _drive
 
 
 def resolve(item, base):
+    """One cell entry -> list of public media URLs (a folder gives several)."""
     item = item.strip()
     m = DRIVE_ID.search(item)
     if m:  # direct-download form of a Google Drive share link
-        return f"https://drive.usercontent.google.com/download?id={m.group(1)}&export=download&confirm=t"
+        return [drive_url(m.group(1))]
+    m = DRIVE_FOLDER.search(item)
+    if m:  # a whole Drive folder: every file in it, in name order
+        return (drive_folder() or DriveFolder(None)).media_in(m.group(1))
     if item.lower().startswith(("http://", "https://")):
-        return item
-    if not (MEDIA_DIR / item).is_file():
-        raise ValueError(f"file not found in the GitHub media folder: {item}")
-    if not base:
-        raise ValueError("no public link for media (set MEDIA_BASE_URL or run on GitHub)")
-    return f"{base}/{quote(item)}"
+        return [item]
+    if (MEDIA_DIR / item).is_file():
+        if not base:
+            raise ValueError("no public link for media (set MEDIA_BASE_URL or run on GitHub)")
+        return [f"{base}/{quote(item)}"]
+    if drive_folder():
+        return drive_folder().find(item)
+    raise ValueError(f"file not found in the GitHub media folder: {item}")
 
 
 _kind_cache = {}
 
 
 def is_video(url):
+    if url in _kind_cache:  # already known, e.g. from the Drive folder listing
+        return _kind_cache[url]
     path = url.lower().split("?")[0]
     if path.endswith(VIDEO_EXT):
         return True
@@ -268,7 +371,7 @@ def check_row(row, base):
     kind = to_text(row.get("type")).lower()
     if kind not in TYPES:
         raise ValueError(f"Type must be one of {', '.join(TYPES)} (got '{to_text(row.get('type'))}')")
-    urls = [resolve(m, base) for m in to_text(row.get("media")).split("|") if m.strip()]
+    urls = [u for m in to_text(row.get("media")).split("|") if m.strip() for u in resolve(m, base)]
     if kind == "carousel":
         if not 2 <= len(urls) <= 10:
             raise ValueError("carousel needs 2-10 media files separated by |")
