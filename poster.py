@@ -237,7 +237,8 @@ class DriveFolder:
                     self.files.setdefault(k, []).append(f)
 
     def media_in(self, folder_id):
-        files = sorted((f for f in self.children(folder_id) if f["mimeType"] != FOLDER_MIME),
+        files = sorted((f for f in self.children(folder_id)  # only media: caption/notes files are ignored
+                        if f["mimeType"].startswith(("image/", "video/"))),
                        key=lambda f: f["name"].lower())
         if not files:
             raise ValueError("that Drive folder has no files in it "
