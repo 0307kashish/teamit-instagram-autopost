@@ -1,0 +1,5 @@
+date,time,type,caption,hashtags,media,status,posted_at,post_id,error
+2026-12-20,10:00,image,"Example photo post. Delete the word 'example' in the status column to make this row live.",#teamitmarketing #digitalmarketing,example-photo.jpg,example,,,
+2026-12-20,18:30,reel,Example reel caption,#reels #marketing,example-reel.mp4,example,,,
+2026-12-21,12:00,carousel,Example carousel - swipe through!,#tips,slide1.jpg|slide2.jpg|slide3.jpg,example,,,
+2026-12-22,09:00,story,,,example-story.jpg,example,,,

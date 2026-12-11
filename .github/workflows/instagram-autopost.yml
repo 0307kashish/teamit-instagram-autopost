@@ -1,0 +1,50 @@
+name: Instagram auto-post
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"   # check every 15 minutes (GitHub may delay a few minutes)
+  push:
+    branches: [main]
+    paths: ["schedule.csv", "media/**"]
+  workflow_dispatch:          # "Run workflow" button in the Actions tab
+
+permissions:
+  contents: write             # lets the bot write post status back into schedule.csv
+
+concurrency:
+  group: instagram-autopost   # never run two at once, so nothing is posted twice
+  cancel-in-progress: false
+
+jobs:
+  post:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - run: pip install -r requirements.txt
+
+      - name: Post anything that is due
+        env:
+          IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          SHEET_ID: ${{ vars.SHEET_ID }}
+          IG_USER_ID: ${{ vars.IG_USER_ID }}
+          MEDIA_BASE_URL: ${{ vars.MEDIA_BASE_URL }}
+          TIMEZONE: Asia/Kolkata
+        run: python poster.py
+
+      - name: Save status back to schedule.csv (only used when no Google Sheet is set)
+        if: always() && vars.SHEET_ID == ''
+        run: |
+          if git diff --quiet -- schedule.csv; then echo "Nothing to save"; exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add schedule.csv
+          git commit -m "Update Instagram post status"
+          git pull --rebase
+          git push
