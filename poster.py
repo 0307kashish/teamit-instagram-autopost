@@ -456,6 +456,11 @@ def main():
         due.append(idx)
 
     print(f"{now:%d-%b-%Y %H:%M %Z}: {len(due)} post(s) due")
+    if os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch" and drive_folder():
+        d = drive_folder()  # manual runs: show what the robot can see in the Drive folder
+        names = sorted({f["name"] for fs in d.files.values() for f in fs})
+        print(f"Drive media folder: {len(d.folders)} folder(s), {len(names)} file(s): "
+              f"{', '.join(names[:20])}")
     if not due:
         sys.exit(1 if failed else 0)
 
