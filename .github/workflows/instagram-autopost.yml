@@ -2,7 +2,8 @@ name: Instagram auto-post
 
 on:
   schedule:
-    - cron: "*/15 * * * *"   # check every 15 minutes (GitHub may delay a few minutes)
+    - cron: "7,22,37,52 * * * *"   # backup only: GitHub often runs this late or skips it.
+                                   # The reliable timer is google-apps-script/trigger.gs in the Sheet.
   push:
     branches: [main]
     paths: ["schedule.csv", "media/**"]
