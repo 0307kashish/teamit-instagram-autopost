@@ -6,13 +6,14 @@
  * starts the GitHub workflow. The workflow does the posting exactly as before.
  *
  * Setup (once):
- *  1. In the sheet: Extensions > Apps Script, paste this file, save.
+ *  1. At script.new (or Extensions > Apps Script in the sheet) paste this file, save.
  *  2. Project Settings (gear) > Script properties > Add: GITHUB_TOKEN = your fine-grained token
  *     (repository: teamit-instagram-autopost only, permission: Actions = Read and write).
  *  3. Select the function "setup" and press Run, then approve the permissions.
  */
 const REPO = '0307kashish/teamit-instagram-autopost';
 const WORKFLOW = 'instagram-autopost.yml';
+const SHEET_ID = '1BlYt8CctgG3nRaDQN5L09t67Iy1hj2TkBxmwPL3eM_c';
 const TAB = 'Schedule';
 const TZ = 'Asia/Kolkata';
 const MAX_LATE_HOURS = 24;   // same rule as poster.py
@@ -26,7 +27,7 @@ function setup() {
 }
 
 function checkAndPost() {
-  const sheet = SpreadsheetApp.getActive().getSheetByName(TAB);
+  const sheet = SpreadsheetApp.openById(SHEET_ID).getSheetByName(TAB);
   const rows = sheet.getDataRange().getDisplayValues();
   const head = rows[0].map(h => h.trim().toLowerCase());
   const col = name => head.findIndex(h => h.startsWith(name));
