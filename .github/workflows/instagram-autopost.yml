@@ -62,6 +62,21 @@ jobs:
           TIMEZONE: Asia/Kolkata
         run: python poster.py
 
+      - name: "Luxury Residences: post anything that is due"
+        if: always() && vars.LUX_SHEET_ID != ''
+        env:
+          BRAND: Luxury Residences
+          CHECK_ALL_ROWS: ${{ inputs.check_all && '1' || '' }}
+          IG_ACCESS_TOKEN: ${{ secrets.LUX_IG_ACCESS_TOKEN || secrets.IG_ACCESS_TOKEN }}   # Luxury Residences Page token
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          SHEET_ID: ${{ vars.LUX_SHEET_ID }}
+          DRIVE_FOLDER_ID: ${{ vars.LUX_DRIVE_FOLDER_ID }}
+          IG_USERNAME: luxuryresidences.in
+          READY_STATUS: Scheduled       # set a row's Status to "Scheduled" to post it
+          POSTED_STATUS: Published
+          TIMEZONE: Asia/Kolkata
+        run: python poster.py
+
       - name: Save status back to schedule.csv (only used when no Google Sheet is set)
         if: always() && vars.SHEET_ID == ''
         run: |
