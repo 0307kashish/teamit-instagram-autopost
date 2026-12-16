@@ -8,6 +8,11 @@ on:
     branches: [main]
     paths: ["schedule.csv", "media/**"]
   workflow_dispatch:          # "Run workflow" button in the Actions tab
+    inputs:
+      check_all:
+        description: "Also check future rows that aren't ready yet (posts nothing extra)"
+        type: boolean
+        default: false
 
 permissions:
   contents: write             # lets the bot write post status back into schedule.csv
@@ -29,14 +34,31 @@ jobs:
 
       - run: pip install -r requirements.txt
 
-      - name: Post anything that is due
+      - name: "Teamit: post anything that is due"
         env:
+          BRAND: Teamit
+          CHECK_ALL_ROWS: ${{ inputs.check_all && '1' || '' }}
           IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
           SHEET_ID: ${{ vars.SHEET_ID }}
           IG_USER_ID: ${{ vars.IG_USER_ID }}
           DRIVE_FOLDER_ID: ${{ vars.DRIVE_FOLDER_ID }}
           MEDIA_BASE_URL: ${{ vars.MEDIA_BASE_URL }}
+          TIMEZONE: Asia/Kolkata
+        run: python poster.py
+
+      - name: "Propzilla: post anything that is due"
+        if: always() && vars.PZ_SHEET_ID != ''
+        env:
+          BRAND: Propzilla
+          CHECK_ALL_ROWS: ${{ inputs.check_all && '1' || '' }}
+          IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          SHEET_ID: ${{ vars.PZ_SHEET_ID }}
+          DRIVE_FOLDER_ID: ${{ vars.PZ_DRIVE_FOLDER_ID }}
+          IG_USERNAME: propzilla.infra
+          READY_STATUS: Scheduled       # set a row's Status to "Scheduled" to post it
+          POSTED_STATUS: Published
           TIMEZONE: Asia/Kolkata
         run: python poster.py
 

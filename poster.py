@@ -18,6 +18,18 @@ Environment:
   MAX_LATE_HOURS               Rows more than this many hours overdue are skipped (default 24)
   IG_API_VERSION               Graph API version (default v23.0)
   DRY_RUN                      1 = only check and print, post nothing, write nothing
+  READY_STATUS                 If set (e.g. "Approved"), only rows with this Status are posted;
+                               otherwise rows with an empty Status are posted
+  POSTED_STATUS                Status written after posting (default "posted")
+  BRAND                        Label printed in the log (e.g. Propzilla)
+  IG_USERNAME                  Instagram account to post to, found through the token's Pages
+                               (use instead of IG_USER_ID)
+  CHECK_ALL_ROWS               1 = manual runs also check future rows that aren't ready yet
+
+Sheets laid out like the Propzilla tracker also work: "Content type" is read as Type,
+"Media URL(s)" as Media, the first "Post ID" column as the row number, "Scheduled ID" gets the
+Instagram post ID and "Live link" the post's link. With Media empty, the Drive subfolder whose
+name starts with "<row number> - " is used.
 """
 import csv
 import json
@@ -42,6 +54,7 @@ TZ = ZoneInfo(os.environ.get("TIMEZONE") or "Asia/Kolkata")
 API_HOST = os.environ.get("IG_GRAPH_HOST") or "graph.facebook.com"
 API = f"https://{API_HOST}/{os.environ.get('IG_API_VERSION') or 'v27.0'}"
 IG_USER_ID = os.environ.get("IG_USER_ID", "").strip()
+IG_USERNAME = os.environ.get("IG_USERNAME", "").strip().lstrip("@").lower()
 TOKEN = os.environ.get("IG_ACCESS_TOKEN", "").strip().lstrip("﻿").strip()
 DRY_RUN = os.environ.get("DRY_RUN", "").lower() in ("1", "true", "yes")
 MAX_LATE_HOURS = float(os.environ.get("MAX_LATE_HOURS") or 24)
@@ -49,6 +62,10 @@ MAX_LATE_HOURS = float(os.environ.get("MAX_LATE_HOURS") or 24)
 FIELDS = ["date", "time", "type", "caption", "hashtags", "media",
           "status", "posted_at", "post_id", "error"]
 RESULT_FIELDS = ["status", "posted_at", "post_id", "error"]
+DONE = ("posted", "published", "skipped", "failed")
+READY_STATUS = (os.environ.get("READY_STATUS") or "").strip().lower()
+POSTED_STATUS = (os.environ.get("POSTED_STATUS") or "posted").strip()
+BRAND = (os.environ.get("BRAND") or "").strip()
 TYPES = ("image", "reel", "carousel", "story")
 VIDEO_EXT = (".mp4", ".mov")
 IMAGE_EXT = (".jpg", ".jpeg", ".png", ".webp")
@@ -63,6 +80,19 @@ def norm_header(h):
     return re.sub(r"\W+", "_", h).strip("_")
 
 
+ALIASES = {"content_type": "type", "media_url": "media", "media_urls": "media",
+           "scheduled_id": "post_id", "live_link": "link"}
+
+
+def map_headers(raw):
+    """Header names -> field names, so other tracker layouts read the same way."""
+    names = [norm_header(h) for h in raw]
+    if "live_link" in names or "scheduled_id" in names:
+        # Propzilla-style sheet: its first "Post ID" is a row number, not Instagram's ID
+        names = ["row_no" if n == "post_id" else n for n in names]
+    return [ALIASES.get(n, n) for n in names]
+
+
 # ---------------------------------------------------------------- schedule sources
 
 class CsvSource:
@@ -71,8 +101,9 @@ class CsvSource:
         with path.open(newline="", encoding="utf-8-sig") as f:
             reader = csv.DictReader(f)
             self.header = list(reader.fieldnames or [])
-            self.rows = [{norm_header(k): v for k, v in r.items()} for r in reader]
-        self.header += [c for c in FIELDS if c not in map(norm_header, self.header)]
+            names = map_headers(self.header)
+            self.rows = [dict(zip(names, (r.get(h, "") for h in self.header))) for r in reader]
+        self.header += [c for c in FIELDS if c not in map_headers(self.header)]
 
     def save(self, idx, updates):
         self.rows[idx].update(updates)
@@ -80,10 +111,13 @@ class CsvSource:
             w = csv.writer(f)
             w.writerow(self.header)
             for r in self.rows:
-                w.writerow([r.get(norm_header(h), "") for h in self.header])
+                w.writerow([r.get(n, "") for n in map_headers(self.header)])
 
     def line(self, idx):
         return idx + 2
+
+    def col_names(self):
+        return map_headers(self.header)
 
 
 class SheetSource:
@@ -95,10 +129,17 @@ class SheetSource:
         if not creds:
             sys.exit("GOOGLE_SERVICE_ACCOUNT_JSON is not set (add it as a GitHub secret)")
         gc = gspread.service_account_from_dict(json.loads(creds))
-        self.ws = gc.open_by_key(sheet_id).worksheet(tab)
+        book = gc.open_by_key(sheet_id)
+        try:
+            self.ws = book.worksheet(tab)
+        except gspread.exceptions.WorksheetNotFound:
+            if os.environ.get("SHEET_TAB"):
+                raise
+            self.ws = book.sheet1  # no "Schedule" tab: use the first one
+            print(f"No '{tab}' tab, using the first tab '{self.ws.title}'")
         values = self.ws.get_all_values(value_render_option="UNFORMATTED_VALUE")
-        header = [norm_header(h) for h in (values[0] if values else [])]
-        missing = [c for c in RESULT_FIELDS + ["date", "time", "type", "media"] if c not in header]
+        header = map_headers(values[0] if values else [])
+        missing = [c for c in ["status", "date", "time", "type"] if c not in header]
         if missing:
             sys.exit(f"Sheet tab '{tab}' is missing columns: {', '.join(missing)}")
         self.col = {name: i + 1 for i, name in enumerate(header)}
@@ -113,6 +154,9 @@ class SheetSource:
 
     def line(self, idx):
         return idx + 2
+
+    def col_names(self):
+        return list(self.col)
 
 
 def open_source():
@@ -370,11 +414,31 @@ def make_container(uid, url, kind, caption=None, carousel_item=False):
     return api("POST", f"{uid}/media", **p)["id"]
 
 
+def is_ready(row):
+    st = to_text(row.get("status")).lower()
+    return st == READY_STATUS if READY_STATUS else not st
+
+
+def row_media(row):
+    media = to_text(row.get("media"))
+    no = to_text(row.get("row_no"))
+    if not media and no and drive_folder():  # Propzilla: the "<no> - ..." Drive subfolder
+        if no.endswith(".0"):
+            no = no[:-2]
+        hits = [k for k in drive_folder().folders if "/" not in k and k.startswith(f"{no} - ")]
+        if len(hits) == 1:
+            return hits[0]
+        raise ValueError(f"no single Drive folder starting with '{no} - ' (found {len(hits)})")
+    return media
+
+
 def check_row(row, base):
     kind = to_text(row.get("type")).lower()
     if kind not in TYPES:
         raise ValueError(f"Type must be one of {', '.join(TYPES)} (got '{to_text(row.get('type'))}')")
-    urls = [u for m in to_text(row.get("media")).split("|") if m.strip() for u in resolve(m, base)]
+    urls = [u for m in row_media(row).split("|") if m.strip() for u in resolve(m, base)]
+    if kind == "image" and len(urls) > 1:
+        kind = "carousel"  # a post folder with several images
     if kind == "carousel":
         if not 2 <= len(urls) <= 10:
             raise ValueError("carousel needs 2-10 media files separated by |")
@@ -386,6 +450,8 @@ def check_row(row, base):
         raise ValueError("reel needs a video (.mp4 or .mov)")
     caption = "\n\n".join(x for x in (to_text(row.get("caption")),
                                       to_text(row.get("hashtags"))) if x)
+    if not caption and kind != "story":
+        raise ValueError("caption is empty")
     if len(caption) > 2200:
         raise ValueError(f"caption is {len(caption)} characters (Instagram max is 2200)")
     return kind, urls, caption
@@ -405,12 +471,28 @@ def publish(uid, row, base):
     return api("POST", f"{uid}/media_publish", creation_id=cid)["id"]
 
 
+def ig_by_username():
+    pages = api("GET", "me/accounts", fields="name,instagram_business_account{id,username}",
+                limit=100).get("data", [])
+    for pg in pages:
+        ig = pg.get("instagram_business_account") or {}
+        if (ig.get("username") or "").lower() == IG_USERNAME:
+            print(f"Posting as @{ig['username']} (via Page '{pg.get('name')}')")
+            return ig["id"]
+    found = [pg["instagram_business_account"]["username"] for pg in pages
+             if pg.get("instagram_business_account")]
+    raise RuntimeError(f"@{IG_USERNAME} isn't reachable with this token "
+                       f"(it can reach: {', '.join('@' + f for f in found) or 'none'})")
+
+
 def find_ig_user():
     """Return the Instagram account ID to publish to."""
     if "instagram.com" in API_HOST:
         me = api("GET", "me", fields="user_id,username")
         print(f"Posting as @{me.get('username')}")
         return me.get("user_id") or me["id"]
+    if IG_USERNAME:
+        return ig_by_username()
     if IG_USER_ID:
         info = api("GET", IG_USER_ID, fields="username")
         print(f"Posting as @{info.get('username')}")
@@ -429,30 +511,49 @@ def find_ig_user():
 
 def check_connection():
     """Manual runs: say plainly whether Meta accepts our token, and why not."""
-    for label, path, fields in (("Facebook token", "me", "id,name"),
-                                ("Instagram account", IG_USER_ID or "me", "username")):
+    checks = [("Facebook token", "me", "id,name")]
+    if not IG_USERNAME:
+        checks.append(("Instagram account", IG_USER_ID or "me", "username"))
+    for label, path, fields in checks:
         try:
             info = api("GET", path, fields=fields)
             print(f"connection check, {label}: OK ({info.get('username') or info.get('name') or info.get('id')})")
         except Exception as e:
             print(f"connection check, {label}: FAILED - {e}")
+    if IG_USERNAME:
+        try:
+            print(f"connection check, Instagram account: OK ({ig_by_username()})")
+        except Exception as e:
+            print(f"connection check, Instagram account: FAILED - {e}")
 
 
 def main():
-    src = open_source()
+    try:
+        src = open_source()
+    except Exception as e:
+        print(f"{BRAND + ': ' if BRAND else ''}can't open the schedule sheet - {e!r}")
+        if os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch" and TOKEN:
+            check_connection()
+        sys.exit(1)
     now = datetime.now(TZ)
     base = media_base()
     failed = False
     due = []
 
     def record(idx, **updates):
+        cols = src.col_names()
+        if "error" in updates and "error" not in cols:  # Propzilla: errors go in Notes
+            err = updates.pop("error")
+            if "notes" in cols:
+                note = to_text(src.rows[idx].get("notes")).split("Error:")[0].rstrip(" |")
+                updates["notes"] = f"{note} | Error: {err}".lstrip(" |") if err else note
         if DRY_RUN:
             print(f"  (dry run, not saved: {updates})")
         else:
             src.save(idx, updates)
 
     for idx, row in enumerate(src.rows):
-        if to_text(row.get("status")) or not to_text(row.get("date")):
+        if not is_ready(row) or not to_text(row.get("date")):
             continue
         n = src.line(idx)
         try:
@@ -469,7 +570,7 @@ def main():
             continue
         due.append(idx)
 
-    print(f"{now:%d-%b-%Y %H:%M %Z}: {len(due)} post(s) due")
+    print(f"{BRAND + ': ' if BRAND else ''}{now:%d-%b-%Y %H:%M %Z}: {len(due)} post(s) due")
     if os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch" and drive_folder():
         d = drive_folder()  # manual runs: show what the robot can see in the Drive folder
         names = sorted({f["name"] for fs in d.files.values() for f in fs})
@@ -477,7 +578,9 @@ def main():
               f"{', '.join(names[:20])}")
     if os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch":
         for idx, row in enumerate(src.rows):  # manual runs: check upcoming rows, post nothing
-            if to_text(row.get("status")) or not to_text(row.get("date")) or idx in due:
+            st = to_text(row.get("status")).lower()
+            ready = is_ready(row) or (os.environ.get("CHECK_ALL_ROWS") == "1" and st not in DONE)
+            if not ready or not to_text(row.get("date")) or idx in due:
                 continue
             try:
                 when = parse_when(row.get("date"), row.get("time"))
@@ -514,8 +617,12 @@ def main():
                 print(f"{label}: OK, would post {kind}: {urls} | caption {len(caption)} chars")
                 continue
             post_id = publish(uid, row, base)
-            record(idx, status="posted", posted_at=datetime.now(TZ).strftime("%d-%b-%Y %H:%M"),
-                   post_id=post_id, error="")
+            try:
+                link = api("GET", post_id, fields="permalink").get("permalink", "")
+            except Exception:
+                link = ""
+            record(idx, status=POSTED_STATUS, posted_at=datetime.now(TZ).strftime("%d-%b-%Y %H:%M"),
+                   post_id=post_id, link=link, error="")
             print(f"{label}: posted, id {post_id}")
         except Exception as e:  # keep going with the other rows
             print(f"{label}: FAILED - {e}")

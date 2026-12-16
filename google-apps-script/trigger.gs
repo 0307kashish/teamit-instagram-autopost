@@ -13,10 +13,14 @@
  */
 const REPO = '0307kashish/teamit-instagram-autopost';
 const WORKFLOW = 'instagram-autopost.yml';
-const SHEET_ID = '1BlYt8CctgG3nRaDQN5L09t67Iy1hj2TkBxmwPL3eM_c';
-const TAB = 'Schedule';
+// One entry per brand. ready: the Status that means "post this" ('' = an empty Status).
+const SHEETS = [
+  { brand: 'Teamit', id: '1BlYt8CctgG3nRaDQN5L09t67Iy1hj2TkBxmwPL3eM_c', tab: 'Schedule', ready: '' },
+  { brand: 'Propzilla', id: '1NxTwm-_h6ZsstA1l1KA6Ir3WeukBoDrU7uX5nQLNyvk', tab: '', ready: 'scheduled' },
+];
 const TZ = 'Asia/Kolkata';
 const MAX_LATE_HOURS = 24;   // same rule as poster.py
+const DATE_FORMATS = ['dd-MMM-yyyy hh:mm a', 'yyyy-MM-dd HH:mm', 'dd/MM/yyyy HH:mm', 'dd-MMM-yyyy HH:mm'];
 
 function setup() {
   ScriptApp.getProjectTriggers()
@@ -27,24 +31,14 @@ function setup() {
 }
 
 function checkAndPost() {
-  const sheet = SpreadsheetApp.openById(SHEET_ID).getSheetByName(TAB);
-  const rows = sheet.getDataRange().getDisplayValues();
-  const head = rows[0].map(h => h.trim().toLowerCase());
-  const col = name => head.findIndex(h => h.startsWith(name));
-  const [cDate, cTime, cStatus] = [col('date'), col('time'), col('status')];
   const now = new Date();
   const due = [];
-  for (let i = 1; i < rows.length; i++) {
-    const r = rows[i];
-    if (!r[cDate] || r[cStatus].trim()) continue;          // empty status = live
-    let when;
+  for (const cfg of SHEETS) {
     try {
-      when = Utilities.parseDate(`${r[cDate].trim()} ${r[cTime].trim() || '12:00 am'}`, TZ, 'dd-MMM-yyyy hh:mm a');
+      dueRows(cfg, now).forEach(n => due.push(`${cfg.brand} ${n}`));
     } catch (e) {
-      continue;                                             // poster.py reports bad dates itself
+      console.log(`${cfg.brand}: can't read the sheet: ${e}`);  // keep checking the other brands
     }
-    const lateHours = (now - when) / 36e5;
-    if (lateHours >= 0 && lateHours <= MAX_LATE_HOURS) due.push(i + 1);
   }
   if (!due.length) return;
 
@@ -66,6 +60,36 @@ function checkAndPost() {
     throw new Error(`GitHub said ${res.getResponseCode()}: ${res.getContentText().slice(0, 300)}`);
   }
   console.log(`Started the poster for row(s) ${due.join(', ')}`);
+}
+
+function dueRows(cfg, now) {
+  const book = SpreadsheetApp.openById(cfg.id);
+  const sheet = cfg.tab ? book.getSheetByName(cfg.tab) : book.getSheets()[0];
+  const rows = sheet.getDataRange().getDisplayValues();
+  const head = rows[0].map(h => h.trim().toLowerCase());
+  const col = name => head.findIndex(h => h.startsWith(name));
+  const [cDate, cTime, cStatus] = [col('date'), col('time'), col('status')];
+  const due = [];
+  for (let i = 1; i < rows.length; i++) {
+    const r = rows[i];
+    if (!r[cDate] || r[cStatus].trim().toLowerCase() !== cfg.ready) continue;
+    const when = parseWhen(r[cDate].trim(), r[cTime].trim());
+    if (!when) continue;                                    // poster.py reports bad dates itself
+    const lateHours = (now - when) / 36e5;
+    if (lateHours >= 0 && lateHours <= MAX_LATE_HOURS) due.push(i + 1);
+  }
+  return due;
+}
+
+function parseWhen(date, time) {
+  for (const f of DATE_FORMATS) {
+    const t = time || (f.includes('a') ? '12:00 am' : '00:00');
+    try {
+      const d = Utilities.parseDate(`${date} ${t}`, TZ, f);
+      if (d && !isNaN(d)) return d;
+    } catch (e) { /* try the next format */ }
+  }
+  return null;
 }
 
 function gh(token) {
