@@ -52,7 +52,7 @@ jobs:
         env:
           BRAND: Propzilla
           CHECK_ALL_ROWS: ${{ inputs.check_all && '1' || '' }}
-          IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
+          IG_ACCESS_TOKEN: ${{ secrets.PZ_IG_ACCESS_TOKEN || secrets.IG_ACCESS_TOKEN }}   # Propzilla Page token
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
           SHEET_ID: ${{ vars.PZ_SHEET_ID }}
           DRIVE_FOLDER_ID: ${{ vars.PZ_DRIVE_FOLDER_ID }}

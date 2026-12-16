@@ -472,8 +472,15 @@ def publish(uid, row, base):
 
 
 def ig_by_username():
-    pages = api("GET", "me/accounts", fields="name,instagram_business_account{id,username}",
-                limit=100).get("data", [])
+    """Find @IG_USERNAME: through a Page token's own Page, or a user token's Pages."""
+    me = api("GET", "me", fields="name,instagram_business_account{id,username}")
+    pages = [me] if "instagram_business_account" in me else []
+    if not pages:
+        try:
+            pages = api("GET", "me/accounts", fields="name,instagram_business_account{id,username}",
+                        limit=100).get("data", [])
+        except Exception:
+            pages = [me]  # a Page token without a linked Instagram account
     for pg in pages:
         ig = pg.get("instagram_business_account") or {}
         if (ig.get("username") or "").lower() == IG_USERNAME:
@@ -481,8 +488,9 @@ def ig_by_username():
             return ig["id"]
     found = [pg["instagram_business_account"]["username"] for pg in pages
              if pg.get("instagram_business_account")]
-    raise RuntimeError(f"@{IG_USERNAME} isn't reachable with this token "
-                       f"(it can reach: {', '.join('@' + f for f in found) or 'none'})")
+    raise RuntimeError(f"@{IG_USERNAME} isn't reachable with this token, it belongs to "
+                       f"'{me.get('name')}' (can reach: {', '.join('@' + f for f in found) or 'none'}). "
+                       "Add a token for the right Facebook Page.")
 
 
 def find_ig_user():
