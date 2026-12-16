@@ -25,6 +25,9 @@ Environment:
   IG_USERNAME                  Instagram account to post to, found through the token's Pages
                                (use instead of IG_USER_ID)
   CHECK_ALL_ROWS               1 = manual runs also check future rows that aren't ready yet
+  FACEBOOK                     0 = don't also post to the Facebook Page (default: post to both).
+                               Needs a Page token with pages_manage_posts; the link goes in a
+                               "Facebook link" column if the sheet has one.
 
 Sheets laid out like the Propzilla tracker also work: "Content type" is read as Type,
 "Media URL(s)" as Media, the first "Post ID" column as the row number, "Scheduled ID" gets the
@@ -62,6 +65,7 @@ MAX_LATE_HOURS = float(os.environ.get("MAX_LATE_HOURS") or 24)
 FIELDS = ["date", "time", "type", "caption", "hashtags", "media",
           "status", "posted_at", "post_id", "error"]
 RESULT_FIELDS = ["status", "posted_at", "post_id", "error"]
+FACEBOOK = (os.environ.get("FACEBOOK") or "1").strip().lower() not in ("0", "false", "no")
 DONE = ("posted", "published", "skipped", "failed")
 READY_STATUS = (os.environ.get("READY_STATUS") or "").strip().lower()
 POSTED_STATUS = (os.environ.get("POSTED_STATUS") or "posted").strip()
@@ -515,6 +519,49 @@ def find_ig_user():
     return ig["id"]
 
 
+# ---------------------------------------------------------------- facebook
+
+_fb = {}
+
+
+def fb_page():
+    """(page id, can post?) for the Page this token belongs to."""
+    if "page" not in _fb:
+        me = api("GET", "me", fields="id,name")
+        scopes = []
+        try:
+            scopes = api("GET", "debug_token", input_token=TOKEN).get("data", {}).get("scopes", [])
+        except Exception:
+            pass
+        _fb.update(page=me["id"], name=me.get("name"), can="pages_manage_posts" in scopes)
+    return _fb["page"], _fb["can"]
+
+
+def fb_caption(row):
+    tags = to_text(row.get("hashtags")).split("\n\n")[0]  # hashtags only, not the SEO keyword line
+    return "\n\n".join(x for x in (to_text(row.get("caption")), tags) if x)
+
+
+def publish_facebook(row, kind, urls):
+    """Post the same media to the brand's Facebook Page; returns the post's link."""
+    page, can = fb_page()
+    if not can:
+        raise RuntimeError("this brand's key can't post to Facebook yet (needs pages_manage_posts)")
+    msg = fb_caption(row)
+    videos = [u for u in urls if is_video(u)]
+    if kind in ("reel", "story") or (videos and len(urls) == 1):
+        vid = api("POST", f"{page}/videos", file_url=urls[0], description=msg)["id"]
+        return f"https://www.facebook.com/{page}/videos/{vid}"
+    photos = [u for u in urls if not is_video(u)]
+    if len(photos) == 1:
+        r = api("POST", f"{page}/photos", url=photos[0], message=msg)
+        return f"https://www.facebook.com/{r.get('post_id') or r['id']}"
+    ids = [api("POST", f"{page}/photos", url=u, published="false")["id"] for u in photos[:10]]
+    r = api("POST", f"{page}/feed", message=msg,
+            attached_media=json.dumps([{"media_fbid": i} for i in ids]))
+    return f"https://www.facebook.com/{r['id']}"
+
+
 # ---------------------------------------------------------------- main
 
 def check_connection():
@@ -538,6 +585,14 @@ def check_connection():
             f" (data access renews by {datetime.fromtimestamp(data_exp, TZ):%d-%b-%Y})" if data_exp else ""))
     except Exception as e:
         print(f"connection check, token expiry: couldn't tell - {e}")
+    if FACEBOOK:
+        try:
+            page, can = fb_page()
+            print(f"connection check, Facebook Page posting: " + (
+                f"OK ({_fb.get('name')})" if can else
+                f"NOT YET - '{_fb.get('name')}' key lacks pages_manage_posts, so only Instagram gets posts"))
+        except Exception as e:
+            print(f"connection check, Facebook Page posting: FAILED - {e}")
     if IG_USERNAME:
         try:
             print(f"connection check, Instagram account: OK ({ig_by_username()})")
@@ -642,6 +697,15 @@ def main():
             record(idx, status=POSTED_STATUS, posted_at=datetime.now(TZ).strftime("%d-%b-%Y %H:%M"),
                    post_id=post_id, link=link, error="")
             print(f"{label}: posted, id {post_id}")
+            if FACEBOOK:  # Instagram is done either way; a Facebook problem is only noted
+                try:
+                    kind, urls, _ = check_row(row, base)
+                    fb = publish_facebook(row, kind, urls)
+                    record(idx, facebook_link=fb)
+                    print(f"{label}: also posted to Facebook: {fb}")
+                except Exception as e:
+                    print(f"{label}: Facebook FAILED - {e}")
+                    record(idx, error=f"Instagram posted; Facebook not posted: {str(e)[:250]}")
         except Exception as e:  # keep going with the other rows
             print(f"{label}: FAILED - {e}")
             record(idx, status="failed", error=str(e)[:300]); failed = True
