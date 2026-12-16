@@ -334,7 +334,9 @@ def api(method, path, **params):
     if r.status_code >= 400 or "error" in body:
         err = body.get("error") or {}
         msg = err.get("error_user_msg") or err.get("message") or str(body)[:300]
-        raise RuntimeError(f"Instagram API error {r.status_code}: {msg}")
+        detail = ", ".join(f"{k} {err[k]}" for k in ("type", "code", "error_subcode", "fbtrace_id")
+                           if err.get(k) not in (None, ""))
+        raise RuntimeError(f"Instagram API error {r.status_code}: {msg}" + (f" ({detail})" if detail else ""))
     return body
 
 
@@ -425,6 +427,17 @@ def find_ig_user():
 
 # ---------------------------------------------------------------- main
 
+def check_connection():
+    """Manual runs: say plainly whether Meta accepts our token, and why not."""
+    for label, path, fields in (("Facebook token", "me", "id,name"),
+                                ("Instagram account", IG_USER_ID or "me", "username")):
+        try:
+            info = api("GET", path, fields=fields)
+            print(f"connection check, {label}: OK ({info.get('username') or info.get('name') or info.get('id')})")
+        except Exception as e:
+            print(f"connection check, {label}: FAILED - {e}")
+
+
 def main():
     src = open_source()
     now = datetime.now(TZ)
@@ -475,6 +488,8 @@ def main():
                       f"{len(urls)} media file(s), caption {len(caption)} chars")
             except Exception as e:
                 print(f"upcoming row {src.line(idx)}: PROBLEM: {e}")
+    if os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch" and TOKEN and not due:
+        check_connection()  # manual runs: test the Meta connection even with nothing due
     if not due:
         sys.exit(1 if failed else 0)
 
@@ -482,7 +497,13 @@ def main():
     if not DRY_RUN:
         if not TOKEN:
             sys.exit("IG_ACCESS_TOKEN is not set (add it as a GitHub secret)")
-        uid = find_ig_user()
+        try:
+            uid = find_ig_user()
+        except Exception as e:  # show the reason on every due row, keep them live for the next try
+            print(f"Instagram connection FAILED - {e}")
+            for idx in due:
+                record(idx, error=f"not posted yet, will retry: {e}")
+            sys.exit(1)
 
     for idx in due:
         row = src.rows[idx]
