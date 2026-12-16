@@ -528,6 +528,16 @@ def check_connection():
             print(f"connection check, {label}: OK ({info.get('username') or info.get('name') or info.get('id')})")
         except Exception as e:
             print(f"connection check, {label}: FAILED - {e}")
+    try:  # when does this token stop working?
+        d = api("GET", "debug_token", input_token=TOKEN).get("data", {})
+        exp = d.get("expires_at") or 0
+        data_exp = d.get("data_access_expires_at") or 0
+        when = "never expires" if not exp else \
+            f"expires {datetime.fromtimestamp(exp, TZ):%d-%b-%Y %H:%M}"
+        print(f"connection check, token: {when}" + (
+            f" (data access renews by {datetime.fromtimestamp(data_exp, TZ):%d-%b-%Y})" if data_exp else ""))
+    except Exception as e:
+        print(f"connection check, token expiry: couldn't tell - {e}")
     if IG_USERNAME:
         try:
             print(f"connection check, Instagram account: OK ({ig_by_username()})")
