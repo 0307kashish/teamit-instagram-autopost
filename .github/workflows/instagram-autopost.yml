@@ -77,6 +77,22 @@ jobs:
           TIMEZONE: Asia/Kolkata
         run: python poster.py
 
+      - name: "Propzilla Dubai: post anything that is due"
+        if: always() && vars.AE_SHEET_ID != ''
+        env:
+          BRAND: Propzilla Dubai
+          CHECK_ALL_ROWS: ${{ inputs.check_all && '1' || '' }}
+          IG_ACCESS_TOKEN: ${{ secrets.AE_IG_ACCESS_TOKEN }}   # Propzilla Dubai Page token
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          SHEET_ID: ${{ vars.AE_SHEET_ID }}      # the master tracker
+          SHEET_TAB: Dubai queue
+          DRIVE_FOLDER_ID: ${{ vars.AE_DRIVE_FOLDER_ID }}
+          IG_USERNAME: propzillarealestatellc
+          READY_STATUS: Scheduled       # set a row's Status to "Scheduled" to post it
+          POSTED_STATUS: Published
+          TIMEZONE: Asia/Kolkata
+        run: python poster.py
+
       - name: Save status back to schedule.csv (only used when no Google Sheet is set)
         if: always() && vars.SHEET_ID == ''
         run: |

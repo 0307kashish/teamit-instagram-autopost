@@ -18,6 +18,7 @@ const SHEETS = [
   { brand: 'Teamit', id: '1BlYt8CctgG3nRaDQN5L09t67Iy1hj2TkBxmwPL3eM_c', tab: 'Schedule', ready: '' },
   { brand: 'Propzilla', id: '1NxTwm-_h6ZsstA1l1KA6Ir3WeukBoDrU7uX5nQLNyvk', tab: '', ready: 'scheduled' },
   { brand: 'Luxury Residences', id: '1QyQ6jj7BW64Su56iv3n93fmmhW2P8f2fY2ZO1MOy5uQ', tab: '', ready: 'scheduled' },
+  { brand: 'Propzilla Dubai', id: '1aEt_W6QiYtF3mioIWucGq3ERrjErqOj6bWqMRJCAuAQ', tab: 'Dubai queue', ready: 'scheduled' },
 ];
 const TZ = 'Asia/Kolkata';
 const MAX_LATE_HOURS = 24;   // same rule as poster.py
